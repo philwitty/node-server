@@ -1,5 +1,6 @@
 import request from 'supertest'
 import { createServer } from 'node:http'
+import { connect } from 'node:net'
 import { getRequestListener } from '../src/listener'
 import { GlobalRequest, Request as LightweightRequest, RequestError } from '../src/request'
 import { GlobalResponse, Response as LightweightResponse } from '../src/response'
@@ -299,6 +300,42 @@ describe('Abort request', () => {
     const server = createServer(requestListener)
     const req = request(server).post('/abort').timeout({ deadline: 1 })
     await expect(req).rejects.toHaveProperty('timeout')
+  })
+
+  it('should not crash the process when the incoming request stream emits ECONNRESET', async () => {
+    // Simulate a client that connects and then abruptly drops the connection,
+    // causing an ECONNRESET 'error' event on the IncomingMessage stream.
+    // Without an error listener this would be an unhandled error event and crash Node.
+    const fetchCallback = async () => {
+      await new Promise(() => {}) // never resolve — keeps the request in-flight
+    }
+    const requestListener = getRequestListener(fetchCallback)
+    const server = createServer(requestListener)
+
+    await new Promise<void>((resolve, reject) => {
+      server.listen(0, () => {
+        const address = server.address() as { port: number }
+        const socket = connect(address.port, '127.0.0.1', () => {
+          // Send a valid HTTP POST request
+          socket.write(
+            'POST /abort HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello'
+          )
+          // Immediately destroy the socket to trigger ECONNRESET on the server side
+          socket.destroy()
+        })
+
+        // Give the server time to process the abort before asserting
+        setTimeout(() => {
+          server.close()
+          resolve()
+        }, 100)
+
+        socket.on('error', () => {}) // expected on client side too
+      })
+      server.on('error', reject)
+    })
+
+    // If we reach here, the process was not crashed by an unhandled error event
   })
 })
 

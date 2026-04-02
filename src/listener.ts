@@ -341,6 +341,12 @@ export const getRequestListener = (
         })
       }
 
+      // Prevent unhandled 'error' events on the incoming stream (e.g. ECONNRESET when
+      // the client disconnects mid-request) from crashing the process. The error is
+      // already captured on `incoming.errored` by Node internals, which the 'close'
+      // handler below reads to abort the AbortController.
+      incoming.on('error', () => {})
+
       // Detect if request was aborted.
       outgoing.on('close', () => {
         const abortController = req[abortControllerKey] as AbortController | undefined
